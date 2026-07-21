@@ -1,0 +1,155 @@
+
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    
+    // --- Helper Functions ---
+
+    // Check if user is authenticated
+    function isAuth() {
+      return request.auth != null;
+    }
+
+    // Get user email safely (lowercased)
+    function getEmail() {
+      return isAuth() && request.auth.token.email != null ? request.auth.token.email.lower() : '';
+    }
+
+    // Hardcoded Super Admin Check (Safety net)
+    function isSuperAdmin() {
+      return getEmail() == 'islamshonen@gmail.com'; 
+    }
+
+    // Retrieve Admin Document from DB
+    function getAdminDoc() {
+      return get(/databases/$(database)/documents/admins/$(getEmail()));
+    }
+
+    // Check if user exists in Admins collection
+    function isAdminStored() {
+      return isAuth() && exists(/databases/$(database)/documents/admins/$(getEmail()));
+    }
+
+    // Role Checker
+    function hasRole(role) {
+      return isSuperAdmin() || (isAdminStored() && getAdminDoc().data.role == role);
+    }
+    
+    // Check if user has ANY admin privileges
+    function isAnyAdmin() {
+      return isSuperAdmin() || isAdminStored();
+    }
+
+    // Helper to allow updating only specific fields (for counters like views/likes by public)
+    function isOnlyUpdatingFields(fields) {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(fields);
+    }
+
+    // --- Collection Rules ---
+
+    // 1. Admins Collection (RBAC Core)
+    match /admins/{email} {
+      // Super Admin can manage (create, list, delete) all admins
+      allow read, write: if isSuperAdmin();
+      // An admin can read their own entry (Required for login/profile mapping)
+      allow read: if getEmail() == email;
+    }
+
+    // 2. Site Configuration
+    match /site_config/{docId} {
+      allow read: if true;
+      allow write: if isSuperAdmin(); // Only Super Admin changes global config
+      // Allow public to update profile rating stats via transaction (safe update)
+      allow update: if isOnlyUpdatingFields(['profileStats']);
+    }
+
+    // 3. Projects (Manager)
+    match /projects/{projectId} {
+      allow read: if true;
+      allow create, delete: if hasRole('Manager') || isSuperAdmin();
+      allow update: if hasRole('Manager') || isSuperAdmin() || isOnlyUpdatingFields(['ratingAvg', 'ratingCount', 'likes']);
+
+      match /ratings/{userId} {
+        allow read: if true;
+        allow create, update: if true;
+      }
+    }
+
+    // 4. Comments (Support or SuperAdmin can moderate)
+    match /comments/{commentId} {
+      allow read: if true;
+      // Anyone can post a comment
+      allow create: if true;
+      // Support or SuperAdmin can approve/reject/delete
+      allow update, delete: if hasRole('Support') || isSuperAdmin();
+    }
+    
+    // 5. Blog Posts (Editor)
+    match /posts/{postId} {
+      allow read: if true;
+      allow create, delete: if hasRole('Editor') || isSuperAdmin();
+      // Allow public to update views/likes
+      allow update: if hasRole('Editor') || isSuperAdmin() || isOnlyUpdatingFields(['likes', 'views']);
+    }
+
+    // 6. Contact Messages (Support)
+    match /contact_messages/{msgId} {
+      // Anyone can send a message
+      allow create: if true;
+      // Support can read and manage messages
+      allow read, update, delete: if hasRole('Support') || isSuperAdmin();
+    }
+
+    // 7. Testimonials (Support)
+    match /testimonials/{tId} {
+       allow read: if true;
+       allow create: if true;
+       allow update, delete: if hasRole('Support') || isSuperAdmin();
+    }
+
+    // 8. Graphic Design (Manager)
+    match /design_categories/{catId} {
+      allow read: if true;
+      allow write: if hasRole('Manager') || isSuperAdmin();
+    }
+
+    match /design_items/{itemId} {
+      allow read: if true;
+      allow create, delete: if hasRole('Manager') || isSuperAdmin();
+      allow update: if hasRole('Manager') || isSuperAdmin() || isOnlyUpdatingFields(['likes']);
+    }
+
+    // 9. Videos (Manager)
+    match /videos/{videoId} {
+      allow read: if true;
+      allow create, delete: if hasRole('Manager') || isSuperAdmin();
+      allow update: if hasRole('Manager') || isSuperAdmin() || isOnlyUpdatingFields(['likes', 'views']);
+    }
+
+    // 10. Services (Manager)
+    match /services/{serviceId} {
+      allow read: if true;
+      allow write: if hasRole('Manager') || isSuperAdmin();
+    }
+
+    // 11. Courses (Teacher)
+    match /courses/{courseId} {
+      allow read: if true;
+      allow write: if hasRole('Teacher') || isSuperAdmin();
+      // Allow limited updates if needed (e.g., automated stats), otherwise strict
+      allow update: if hasRole('Teacher') || isSuperAdmin() || isOnlyUpdatingFields(['rating', 'studentCount']);
+      
+      // Curriculum Subcollection (Lessons/Quizzes)
+      match /curriculum/{itemId} {
+        allow read: if true;
+        allow write: if hasRole('Teacher') || isSuperAdmin();
+      }
+    }
+    
+    // 12. Profile Ratings (Legacy/Generic support)
+    match /profile_ratings/{userId} {
+      allow read: if true;
+      allow create, update: if true;
+    }
+  }
+}
